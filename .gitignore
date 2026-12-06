@@ -5,6 +5,8 @@
 .env.*
 !.env.example
 /keys/
+/keys-client/
+/keys-server/
 *.pem
 *.key
 *.cert

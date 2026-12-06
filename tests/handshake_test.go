@@ -1,11 +1,9 @@
-package udp
+package tests
 
 import (
 	"bytes"
 	"context"
 	"errors"
-	"fmt"
-	"net"
 	"path/filepath"
 	"testing"
 	"time"
@@ -27,19 +25,9 @@ func TestClassicExchange(t *testing.T) {
 	clientPublic := filepath.Join(clientDir, "identity.pub")
 	serverPublic := filepath.Join(serverDir, "identity.pub")
 
-	exchange := func(t *testing.T, trustedServer string) (domain.SessionKeys, domain.SessionKeys, error, error, *UDPTransport, *UDPTransport) {
+	exchange := func(t *testing.T, trustedServer string) (domain.SessionKeys, domain.SessionKeys, error, error, domain.PacketTransport, domain.PacketTransport) {
 		t.Helper()
-		server, err := NewServerTransport(0)
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { server.Close() })
-		port := server.conn.LocalAddr().(*net.UDPAddr).Port
-		client, err := NewClientTransport(fmt.Sprintf("127.0.0.1:%d", port))
-		if err != nil {
-			t.Fatal(err)
-		}
-		t.Cleanup(func() { client.Close() })
+		client, server := newMockTransportPair(t)
 		clientProvider, err := handshake.NewClassicKeyProvider(client, false, filepath.Join(clientDir, "identity.key"), trustedServer)
 		if err != nil {
 			t.Fatal(err)
@@ -84,7 +72,7 @@ func TestClassicExchange(t *testing.T) {
 			t.Fatal(err)
 		}
 		for _, direction := range []struct {
-			sender, receiver *UDPTransport
+			sender, receiver domain.PacketTransport
 			seal, open       domain.PacketCipher
 		}{{client, server, clientCipher, serverCipher}, {server, client, serverCipher, clientCipher}} {
 			message := []byte("test packet")
@@ -93,9 +81,6 @@ func TestClassicExchange(t *testing.T) {
 				t.Fatal(err)
 			}
 			if err := direction.sender.Send(sealed); err != nil {
-				t.Fatal(err)
-			}
-			if err := direction.receiver.conn.SetReadDeadline(time.Now().Add(time.Second)); err != nil {
 				t.Fatal(err)
 			}
 			buf := make([]byte, 2048)
@@ -120,4 +105,46 @@ func TestClassicExchange(t *testing.T) {
 			t.Fatal("untrusted identity produced a session")
 		}
 	})
+}
+
+// mockTransport exchanges complete packets through channels instead of UDP sockets.
+type mockTransport struct {
+	ctx      context.Context
+	cancel   context.CancelFunc
+	incoming <-chan []byte
+	outgoing chan<- []byte
+}
+
+func newMockTransportPair(t *testing.T) (domain.PacketTransport, domain.PacketTransport) {
+	t.Helper()
+	// Sharing cancellation lets Close unblock both endpoints; the timeout bounds the test.
+	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	t.Cleanup(cancel)
+	clientToServer := make(chan []byte, 1)
+	serverToClient := make(chan []byte, 1)
+	return &mockTransport{ctx, cancel, serverToClient, clientToServer},
+		&mockTransport{ctx, cancel, clientToServer, serverToClient}
+}
+
+func (m *mockTransport) Send(payload []byte) error {
+	select {
+	case <-m.ctx.Done():
+		return m.ctx.Err()
+	case m.outgoing <- bytes.Clone(payload):
+		return nil
+	}
+}
+
+func (m *mockTransport) Receive(buf []byte) (int, error) {
+	select {
+	case <-m.ctx.Done():
+		return 0, m.ctx.Err()
+	case packet := <-m.incoming:
+		return copy(buf, packet), nil
+	}
+}
+
+func (m *mockTransport) Close() error {
+	m.cancel()
+	return nil
 }
