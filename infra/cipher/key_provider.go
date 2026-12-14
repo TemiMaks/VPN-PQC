@@ -8,11 +8,14 @@ import (
 	"pqc-vpn/domain"
 )
 
-// StaticKeyProvider returns configured session keys for tests or static deployments.
+// StaticKeyProvider implements domain.KeyProvider by returning a preconfigured
+// set of session keys for tests and static deployments.
 type StaticKeyProvider struct {
 	Keys domain.SessionKeys
 }
 
+// GetSessionKeys returns the configured session keys unless ctx is already
+// canceled or expired.
 func (p *StaticKeyProvider) GetSessionKeys(ctx context.Context) (domain.SessionKeys, error) {
 	if err := ctx.Err(); err != nil {
 		return domain.SessionKeys{}, err
@@ -20,7 +23,8 @@ func (p *StaticKeyProvider) GetSessionKeys(ctx context.Context) (domain.SessionK
 	return p.Keys, nil
 }
 
-// GenerateTestKeyPair returns matching client and server keys.
+// GenerateTestKeyPair generates random matching client and server SessionKeys
+// sharing the same SessionID with swapped send and receive keys.
 func GenerateTestKeyPair() (clientKeys domain.SessionKeys, serverKeys domain.SessionKeys, err error) {
 	var sessionIDBytes [4]byte
 	if _, err := rand.Read(sessionIDBytes[:]); err != nil {

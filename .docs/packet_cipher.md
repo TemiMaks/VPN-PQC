@@ -1,65 +1,31 @@
-# Cipher Package
+# Szyfrowanie pakietów VPN (`infra/cipher`)
 
-## Responsibility
+### Co zostało zrobione
 
-Provides AES-256-GCM packet sealing and opening behind the `domain.PacketCipher` interface. Replay protection is kept separate so authentication completes before replay state is mutated.
+* **Warstwa szyfrowania pakietów (`infra/cipher`):** zaimplementowano dwukierunkowe szyfrowanie i uwierzytelnianie pakietów danych z użyciem AES-256-GCM ze standardowej biblioteki Go (bez zewnętrznych zależności).
+* **Ochrona anti-replay:** dodano mechanizm ochrony przed powtarzaniem pakietów z oknem przesuwnym (64 pakiety), który odrzuca duplikaty i przestarzałe ramki, a jednocześnie toleruje pakiety UDP docierające poza kolejnością.
+* **Kontrakty domenowe (`domain/crypto.go`):** zdefiniowano interfejsy (`PacketCipher`, `KeyProvider`), strukturę kluczy sesyjnych (`SessionKeys`) i błędy domenowe — gotowe pod integrację z tunelem oraz docelową wymianą kluczy (handshake).
+* **Generator kluczy testowych:** dodano dostawcę statycznych kluczy (`StaticKeyProvider`) oraz generator losowych par kluczy klient–serwer (`GenerateTestKeyPair`) na potrzeby testów i wstępnej integracji.
 
-## Packet Wire Format
+---
 
-| Byte Offset | Size | Field | Description |
-|---|---:|---|---|
-| 0 | 1 | Packet Type | Data packet type value `0x01` |
-| 1 | 4 | Session ID | Session identifier in network byte order |
-| 5 | 8 | Counter | Monotonic packet counter in network byte order |
-| 13 | plaintext length | Ciphertext | AES-256-GCM ciphertext |
-| 13 + plaintext length | 16 | Authentication Tag | GCM authentication tag |
+### Jak to przetestować
 
-The fixed header size is 13 bytes. The GCM nonce is 12 bytes: four zero bytes followed by the 8-byte counter in network byte order. The 13-byte header is used as GCM additional authenticated data (AAD). The complete overhead is 29 bytes: 13-byte header plus 16-byte tag.
+W głównym katalogu projektu uruchom:
 
-## Anti-Replay Window
-
-`ReplayWindow` uses a 64-bit sliding window. Counters older than 64 positions behind the highest authenticated counter are rejected. Authentication failure does not mutate replay state.
-
-## Usage
-
-```go
-ctx := context.Background()
-
-clientKeys, serverKeys, err := cipher.GenerateTestKeyPair()
-if err != nil {
-	return err
-}
-
-var clientProvider domain.KeyProvider = &cipher.StaticKeyProvider{Keys: clientKeys}
-var serverProvider domain.KeyProvider = &cipher.StaticKeyProvider{Keys: serverKeys}
-
-cKeys, err := clientProvider.GetSessionKeys(ctx)
-if err != nil {
-	return err
-}
-sKeys, err := serverProvider.GetSessionKeys(ctx)
-if err != nil {
-	return err
-}
-
-client, err := cipher.NewAESGCMCipher(cKeys)
-if err != nil {
-	return err
-}
-server, err := cipher.NewAESGCMCipher(sKeys)
-if err != nil {
-	return err
-}
-
-packet, err := client.Seal([]byte("payload"))
-if err != nil {
-	return err
-}
-plaintext, err := server.Open(packet)
+```bash
+go test -v ./tests/...
 ```
 
-## Running Tests
+Opcjonalnie z detektorem wyścigów (`-race`):
 
-```sh
-go test -v ./infra/cipher/...
+```bash
+go test -v -race ./tests/...
 ```
+
+Testy w `tests/cipher_test.go` weryfikują następujące scenariusze:
+* **Dwukierunkowy przesył (round-trip):** szyfrowanie i odszyfrowywanie w obie strony (klient ↔ serwer) dla pustego ładunku oraz pakietu o rozmiarze MTU (1420 B).
+* **Błędne pakiety:** odrzucanie pakietów zbyt krótkich, z nieprawidłowym typem oraz niezgodnym identyfikatorem sesji.
+* **Manipulacja pakietem (tampering):** zmiana pojedynczego bitu w typie, ID sesji, liczniku, szyfrogramie lub tagu kończy się błędem i nie przesuwa okna anti-replay.
+* **Ochrona anti-replay:** odrzucanie duplikatów (w tym pierwszego pakietu z licznikiem 0), poprawne przyjmowanie pakietów poza kolejnością w oknie 64 pakietów, odrzucanie duplikatów pakietów odebranych poza kolejnością, odrzucanie pakietów starszych niż 64 względem najnowszego oraz obsługę skoku licznika o co najmniej 64.
+* **Współbieżność:** równoległe wywołania `Seal` i `Open` z wielu goroutines.
